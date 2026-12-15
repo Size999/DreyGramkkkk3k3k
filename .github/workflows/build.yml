@@ -1,0 +1,44 @@
+name: DreyGram
+on: workflow_dispatch
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: 9.9.2}
+      - name: SDK e NDK
+        run: |
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | $SM --licenses >/dev/null || true
+          $SM "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+      - run: git clone --depth 1 --recursive --shallow-submodules https://github.com/TelegramMessenger/Telegram-Android.git tg
+      - name: Patch
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: python3 patch.py tg
+      # APK unico com somente arm64-v8a; R8/minify/shrink desligados (ver patch.py)
+      - run: gradle :TMessagesProj_App:assembleAfatRelease --stacktrace
+        working-directory: tg
+      - name: Conferir APK (ABI e tamanho)
+        run: |
+          APKS=$(find tg/TMessagesProj_App/build/outputs/apk -name '*.apk')
+          [ -n "$APKS" ] || { echo "::error::Nenhum APK gerado"; exit 1; }
+          for f in $APKS; do
+            ABIS=$(unzip -Z1 "$f" | grep '^lib/' | cut -d/ -f2 | grep -v '^$' | sort -u | tr '\n' ' ')
+            echo "$f ($(du -h "$f" | cut -f1)) -> ABIs: $ABIS"
+            [ "$ABIS" = "arm64-v8a " ] || echo "::warning::APK com ABIs alem de arm64-v8a: $ABIS"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DreyGram-arm64-apk
+          path: tg/TMessagesProj_App/build/outputs/apk/**/*.apk
+          if-no-files-found: error
